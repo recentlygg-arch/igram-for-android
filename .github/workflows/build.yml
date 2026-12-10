@@ -19,7 +19,7 @@ env:
   TD_REPO: https://github.com/tdlib/td
   TD_REF: ${{ github.event.inputs.td_ref || 'master' }}
   TD_ABIS: "arm64-v8a x86_64"     # должно совпадать с abiFilters в app/build.gradle.kts
-  TD_MIN_API: "24"                 # NDK 23 из скриптов TDLib поддерживает максимум API 31; на Android 13 работает и так
+  TD_MIN_API: "24"                # NDK 23 из скриптов TDLib поддерживает максимум API 31; на Android 13 работает и так
 
 jobs:
   apk:
@@ -30,6 +30,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Locate Android project
+        run: |
+          S=$(find . -name settings.gradle.kts -not -path "./td/*" -not -path "./tdlib-out/*" | head -n1)
+          if [ -z "$S" ]; then
+            echo "::error::settings.gradle.kts не найден в репозитории. Загрузите в репозиторий всё содержимое папки iGram."
+            exit 1
+          fi
+          echo "PROJECT_DIR=$(dirname "$S")" >> "$GITHUB_ENV"
+          echo "Проект найден в: $(dirname "$S")"
+
       - name: Resolve TDLib commit
         id: td
         run: |
@@ -38,10 +48,9 @@ jobs:
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           echo "TDLib commit: $SHA"
 
-      # Сборка TDLib занимает 20–40 минут, поэтому кэшируем результат по хешу коммита.
       - name: Restore TDLib cache
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: tdlib-out
           key: tdlib-android-${{ steps.td.outputs.sha }}-${{ env.TD_ABIS }}-api${{ env.TD_MIN_API }}-v2
@@ -67,8 +76,20 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/tdlib-out"
           cp -r tdlib/java tdlib/libs "$GITHUB_WORKSPACE/tdlib-out/"
 
+      # Сохраняем сразу после сборки, чтобы не пересобирать TDLib, если упадёт один из следующих шагов
+      - name: Save TDLib cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: tdlib-out
+          key: tdlib-android-${{ steps.td.outputs.sha }}-${{ env.TD_ABIS }}-api${{ env.TD_MIN_API }}-v2
+
       - name: Put TDLib into the app
-        run: bash setup-tdlib.sh "$GITHUB_WORKSPACE/tdlib-out"
+        run: |
+          D="$PROJECT_DIR/app/src/main"
+          mkdir -p "$D/java/org/drinkless/tdlib" "$D/jniLibs"
+          cp -v tdlib-out/java/org/drinkless/tdlib/*.java "$D/java/org/drinkless/tdlib/"
+          cp -rv tdlib-out/libs/* "$D/jniLibs/"
 
       - name: Install Android SDK platform
         run: |
@@ -81,11 +102,13 @@ jobs:
           gradle-version: "8.7"
 
       - name: Build debug APK
-        run: gradle :app:assembleDebug --stacktrace
+        run: |
+          cd "$PROJECT_DIR"
+          gradle :app:assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: iGram-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
